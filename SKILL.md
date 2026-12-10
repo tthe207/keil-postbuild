@@ -62,6 +62,10 @@ The tool is invoked from `postbuild.cmd` as:
 <hex-tool> OBJ\HEX\<OutputName>.hex --uvprojx <project> --target <TargetName> --out OBJ\<hex-tool-dir>
 ```
 
+Expected layout: the `.uvprojx` lives in `<root>\USER\`, Keil outputs to `<root>\OBJ\` with "Create HEX File" enabled. The tool path must be absolute and stable (e.g. `C:\tools\hextool\hextool.exe`); if it moves, re-run `--apply`.
+
+When the tool is the bundled `hextool.exe` (see README): it reads the Target's Device and IROM1 start. If IROM1 does not start at 0x08000000, the user must place the bootloader at `OBJ\HEX\TARGET_BOOT.hex` (fixed name, starts at 0x08000000, ends below IROM1); tell the user this when applying, because the build fails without it.
+
 Any tool that accepts these arguments works. A non-zero exit code from the tool fails the Keil build step, so errors show up in Build Output. HEX step exit codes: 4 hex missing, 5 tool missing, otherwise the tool's own exit code. Without `--hex-tool` the HEX step only moves the file. `--check` must be given the same `--hex-tool` / `--hex-tool-dir` values that were applied.
 
 The script writes `USER/postbuild.cmd` as an ASCII batch file with CRLF line endings. It returns a non-zero status when a required Target block, `AfterMake` block, `OutputName`, or XML parse result is invalid.
