@@ -8,6 +8,53 @@
 2. 把 `OBJ\<输出名>.hex` 移到 `OBJ\HEX\`
 3. 可选：再调用一个 hex 处理工具（比如 Release 里附带的 `hextool.exe`），输出到 `OBJ\<目录名>\`
 
+## 🚀 一键安装：复制下面这段话发给你的 AI 代理
+
+不用看后面的说明。把下面整段复制给你的 AI 编程助手（Claude Code、Codex、Alma 等），它会一步步问你、确认后再动手：
+
+```text
+请帮我安装并使用 keil-postbuild 这个 skill，仓库是 https://github.com/tthe207/keil-postbuild 。
+按下面的步骤做。每一步需要我决定的地方，都先给我选项并附上推荐值，等我确认后再执行；一次只问一个问题。
+
+1. 安装 skill
+   - 判断你自己的 skills 目录（例如 Claude Code 是 ~/.claude/skills/，Alma 是 ~/.config/alma/skills/），告诉我准备装到哪里，我确认后再装。
+   - 从 https://github.com/tthe207/keil-postbuild/archive/refs/heads/main.zip 下载，解压到一个新建的临时目录，
+     把里面的 SKILL.md、scripts/、README.md、LICENSE 放进 <skills目录>/keil-postbuild/。
+   - 读一遍 SKILL.md 和 README.md，之后严格按 skill 的流程操作。
+
+2. 问我要不要生成烧录器镜像
+   - 选项 A：只要 BIN + 整理 HEX；选项 B：另外用附带的 hextool.exe 生成镜像（.apgf / .LoP100）。
+   - 选 B 时：
+     a. 问我 hextool.exe 放在哪个固定目录，推荐 C:\tools\hextool\ ，路径里不能有引号和 %。
+     b. 从 https://github.com/tthe207/keil-postbuild/releases/latest/download/hextool.exe 下载到那个目录，
+        运行一次 hextool.exe --help 确认能用。
+     c. 问我输出目录名（位于 OBJ 下），推荐 IMAGE。
+
+3. 确认 Keil 工程
+   - 问我工程的 .uvprojx 路径。检查它是否在 <工程根目录>\USER\ 下、输出目录是否是 OBJ，
+     列出所有 Target 的名字、输出名、器件型号、IROM1 起始地址给我看。
+   - 如果 Keil 正开着这个工程，提醒我先关掉，或者改完后重新加载、关闭时不要保存。
+   - 如果是 git 仓库，先告诉我当前 git status。
+
+4. 预览改动
+   - 运行 scripts/configure_keil_postbuild.py --check（选了 B 就带上 --hex-tool 和 --hex-tool-dir），
+     把每个 Target 将要写入的 After Build 命令列给我，并提醒我：原来的 After Build 命令会被覆盖。
+   - 等我确认。
+
+5. 写入并核验
+   - 运行 --apply，再运行一次 --check 核验，给我看工程文件的 diff，确认只改了 AfterMake 那几行。
+
+6. Bootloader（只在选了 B 时）
+   - 对 IROM1 起始地址不是 0x08000000 的 Target，告诉我必须把 bootloader 的 hex 放到
+     <工程根目录>\OBJ\HEX\TARGET_BOOT.hex（固定文件名）。
+   - 问我 bootloader hex 在哪，我同意的话帮我复制过去，并检查它从 0x08000000 开始、没有覆盖应用区。
+
+7. 收尾
+   - 告诉我在 Keil 里勾上 Output → Create HEX File，然后编译一次，
+     成功后去 OBJ\BIN、OBJ\HEX（和 OBJ\<输出目录名>）里看结果。
+   - 删掉下载用的临时文件。不要替我编译或烧录。
+```
+
 ## 工程目录要求
 
 skill 按下面的目录结构工作，`.uvprojx` 要放在 `USER` 目录里，编译输出目录是 `OBJ`：
