@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create and validate Keil AfterMake BIN/HEX configuration without building."""
+"""Create and validate Keil AfterMake BIN/HEX/MERGE/hex-tool configuration without building."""
 
 from __future__ import annotations
 
@@ -13,6 +13,14 @@ from typing import Iterable
 import xml.etree.ElementTree as ET
 
 
+# Keil key sequence: @L = linker output file name without path and extension (the Target's OutputName).
+# Using it instead of the literal OutputName lets the commands follow later OutputName changes.
+KEIL_OUTPUT = "@L"
+FLASH_BASE = 0x08000000
+
+# Arguments of the HEX step:
+#   %2 OutputName  %3 MERGE|NOMERGE  %4 hex tool (optional)  %5 project path relative to root
+#   %6 TargetName  %7 hex tool output folder under OBJ
 POSTBUILD = r'''@echo off
 setlocal EnableExtensions
 set "ROOT=%~dp0.."
@@ -35,12 +43,37 @@ if not exist "%ROOT%\OBJ\%~2.hex" exit /b 4
 if not exist "%ROOT%\OBJ\HEX" mkdir "%ROOT%\OBJ\HEX"
 move /Y "%ROOT%\OBJ\%~2.hex" "%ROOT%\OBJ\HEX"
 if errorlevel 1 exit /b %ERRORLEVEL%
-if "%~3"=="" exit /b 0
-if "%~6"=="" exit /b 3
-if not exist "%~3" echo postbuild: hex tool not found: %~3
-if not exist "%~3" exit /b 5
-"%~3" "%ROOT%\OBJ\HEX\%~2.hex" --uvprojx "%ROOT%\%~4" --target "%~5" --out "%ROOT%\OBJ\%~6"
+if /I "%~3"=="MERGE" call :MERGE "%~2"
+if errorlevel 1 exit /b %ERRORLEVEL%
+if "%~4"=="" exit /b 0
+if "%~7"=="" exit /b 3
+if not exist "%~4" echo postbuild: hex tool not found: %~4
+if not exist "%~4" exit /b 5
+"%~4" "%ROOT%\OBJ\HEX\%~2.hex" --uvprojx "%ROOT%\%~5" --target "%~6" --out "%ROOT%\OBJ\%~7"
 exit /b %ERRORLEVEL%
+
+:MERGE
+rem Boot+App merged hex: OBJ\MERGE\<OutputName>.hex
+rem Boot drops its start-address (type 05) and EOF records; App hex follows unchanged.
+rem Written as .bin first then renamed: transparent encryption tools may encrypt new .hex files
+rem created by build-launched processes but leave .bin files alone, and renaming does not re-encrypt.
+set "BOOTHEX=%ROOT%\OBJ\HEX\TARGET_BOOT.hex"
+set "MERGEDIR=%ROOT%\OBJ\MERGE"
+set "MERGETMP=%ROOT%\OBJ\MERGE\%~1.tmp.bin"
+if not exist "%BOOTHEX%" echo MERGE: TARGET_BOOT.hex not found
+if not exist "%BOOTHEX%" exit /b 6
+if not exist "%MERGEDIR%" mkdir "%MERGEDIR%"
+findstr /V /B /C:":00000001FF" /C:":04000005" "%BOOTHEX%" > "%MERGETMP%"
+if errorlevel 1 goto MERGE_FAIL
+type "%ROOT%\OBJ\HEX\%~1.hex" >> "%MERGETMP%"
+if errorlevel 1 goto MERGE_FAIL
+move /Y "%MERGETMP%" "%MERGEDIR%\%~1.hex" >nul
+if errorlevel 1 goto MERGE_FAIL
+exit /b 0
+
+:MERGE_FAIL
+if exist "%MERGETMP%" del /F /Q "%MERGETMP%"
+exit /b 7
 '''
 
 
@@ -58,13 +91,19 @@ class TargetPlan:
     fromelf: str
     start: int
     end: int
+    irom_start: int | None
+    merge: bool
     hex_tool: str | None = None
     project_rel: str | None = None
     hex_tool_dir: str | None = None
 
+    def bin_command(self) -> str:
+        """Keil UserProg1Name; @L follows the Target's OutputName."""
+        return f'cmd.exe /C call postbuild.cmd BIN "{self.fromelf}" "{KEIL_OUTPUT}"'
+
     def hex_command(self) -> str:
-        """Keil UserProg2Name；配置了 hex 工具时追加 工具路径、工程相对路径、Target 名、输出目录名"""
-        cmd = f'cmd.exe /C call postbuild.cmd HEX "{self.output}"'
+        """Keil UserProg2Name; adds tool path, project path, Target name and output folder when a hex tool is configured."""
+        cmd = f'cmd.exe /C call postbuild.cmd HEX "{KEIL_OUTPUT}" "{"MERGE" if self.merge else "NOMERGE"}"'
         if self.hex_tool:
             cmd += f' "{self.hex_tool}" "{self.project_rel}" "{self.name}" "{self.hex_tool_dir}"'
         return cmd
@@ -128,6 +167,17 @@ def find_target_blocks(text: str) -> list[tuple[int, int, str]]:
     return blocks
 
 
+def irom1_start(block: str) -> int | None:
+    """Return the Target's IROM1 start address (OCR_RVCT4/StartAddress), or None if absent; no side effects."""
+    match = re.search(r"<OCR_RVCT4>.*?<StartAddress>\s*([^<\s]+)\s*</StartAddress>", block, re.DOTALL)
+    if not match:
+        return None
+    try:
+        return int(match.group(1), 0)
+    except ValueError:
+        return None
+
+
 def infer_fromelf(block: str, override: str | None) -> str:
     """Select the fromelf path for one Target; no side effects."""
     if override:
@@ -141,8 +191,9 @@ def infer_fromelf(block: str, override: str | None) -> str:
 
 
 def make_plan(text: str, override: str | None, hex_tool: str | None = None,
-              project_rel: str | None = None, hex_tool_dir: str | None = None) -> list[TargetPlan]:
-    """Build the unified BIN/HEX plan for every Target; no side effects."""
+              project_rel: str | None = None, hex_tool_dir: str | None = None,
+              no_merge: bool = False) -> list[TargetPlan]:
+    """Build the unified BIN/HEX/MERGE/hex-tool plan for every Target; no side effects."""
     plans = []
     for start, end, block in find_target_blocks(text):
         name = xml_value(block, "TargetName")
@@ -150,7 +201,11 @@ def make_plan(text: str, override: str | None, hex_tool: str | None = None,
         assert name is not None and output is not None
         if hex_tool and '"' in name:
             raise ValueError(f"Target 名含双引号，无法安全传给 hex 工具：{name}")
-        plans.append(TargetPlan(name, output, infer_fromelf(block, override), start, end,
+        irom = irom1_start(block)
+        if irom is None and not no_merge:
+            raise ValueError(f"Target {name} 读不到 IROM1 起始地址，无法判断是否需要合成 Boot；确认后可用 --no-merge")
+        merge = (not no_merge) and irom != FLASH_BASE
+        plans.append(TargetPlan(name, output, infer_fromelf(block, override), start, end, irom, merge,
                                 hex_tool, project_rel, hex_tool_dir))
     return plans
 
@@ -163,7 +218,7 @@ def replace_aftermake(block: str, plan: TargetPlan) -> str:
     after = match.group(0)
     after = replace_xml_value(after, "RunUserProg1", "1")
     after = replace_xml_value(after, "RunUserProg2", "1")
-    after = replace_xml_value(after, "UserProg1Name", f'cmd.exe /C call postbuild.cmd BIN "{plan.fromelf}" "{plan.output}"')
+    after = replace_xml_value(after, "UserProg1Name", plan.bin_command())
     after = replace_xml_value(after, "UserProg2Name", plan.hex_command())
     return block[:match.start()] + after + block[match.end():]
 
@@ -199,12 +254,20 @@ def validate(text: str, plans: Iterable[TargetPlan]) -> None:
         expected = {
             "RunUserProg1": "1",
             "RunUserProg2": "1",
-            "UserProg1Name": f'cmd.exe /C call postbuild.cmd BIN "{plan.fromelf}" "{plan.output}"',
+            "UserProg1Name": plan.bin_command(),
             "UserProg2Name": plan.hex_command(),
         }
         for tag, value in expected.items():
             if xml_value(after, tag) != value:
                 raise ValueError(f"Target {plan.name} 的 {tag} 验证失败：{xml_value(after, tag)!r}")
+
+
+def validate_postbuild(path: Path) -> None:
+    """Verify USER/postbuild.cmd matches the current template; raises on failure."""
+    if not path.is_file():
+        raise ValueError(f"找不到 {path}")
+    if path.read_bytes() != POSTBUILD.replace("\n", "\r\n").encode("ascii"):
+        raise ValueError(f"{path} 与当前模板不一致（可能是旧版或被手工修改），需重新 --apply")
 
 
 def project_root(project: Path) -> Path:
@@ -219,19 +282,30 @@ def print_plan(project: Path, plans: list[TargetPlan], action: str) -> None:
     """Print the planned or completed changes; no side effects."""
     print(f"{action}: {project}")
     print(f"postbuild: {project_root(project) / 'USER' / 'postbuild.cmd'}")
+    tool = plans[0].hex_tool if plans else None
+    if tool:
+        print(f"hex 工具: 开启 {tool}，输出到 OBJ\\{plans[0].hex_tool_dir}")
+    else:
+        print("hex 工具: 关闭（--no-hex-tool）")
     for plan in plans:
-        print(f"  {plan.name}: {plan.output}")
-        print(f"    BIN: cmd.exe /C call postbuild.cmd BIN \"{plan.fromelf}\" \"{plan.output}\"")
+        irom = f"0x{plan.irom_start:08X}" if plan.irom_start is not None else "未知"
+        merge = "合成 OBJ\\MERGE（需 OBJ\\HEX\\TARGET_BOOT.hex）" if plan.merge else "不合成"
+        print(f"  {plan.name}: OutputName={plan.output}（命令用 {KEIL_OUTPUT} 自动跟随） IROM1={irom} {merge}")
+        print(f"    BIN: {plan.bin_command()}")
         print(f"    HEX: {plan.hex_command()}")
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments; no side effects."""
-    parser = argparse.ArgumentParser(description="Configure Keil uVision AfterMake BIN/HEX processing.")
+    parser = argparse.ArgumentParser(description="Configure Keil uVision AfterMake BIN/HEX/MERGE/hex-tool processing.")
     parser.add_argument("--project", type=Path, required=True, help="path to the .uvprojx file")
     parser.add_argument("--fromelf", help="override the fromelf.exe path used by every Target")
-    parser.add_argument("--hex-tool", help="可选：HEX 移动完成后调用的工具（绝对路径），用于生成烧录器镜像等")
+    tool = parser.add_mutually_exclusive_group(required=True)
+    tool.add_argument("--hex-tool", help="开启：HEX 移动（及合成）完成后调用的工具（绝对路径），用于生成烧录器镜像等")
+    tool.add_argument("--no-hex-tool", action="store_true", help="明确不调用 hex 工具（必须先询问用户）")
     parser.add_argument("--hex-tool-dir", default="IMAGE", help="hex 工具的输出目录名，位于 OBJ 下，默认 IMAGE")
+    parser.add_argument("--no-merge", action="store_true",
+                        help="不生成 OBJ/MERGE 合成 hex（默认 IROM1 不在 0x08000000 的 Target 自动合成 Boot+App）")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="show and validate the expected configuration without writing")
     mode.add_argument("--apply", action="store_true", help="write postbuild.cmd and update the project")
@@ -257,20 +331,22 @@ def main() -> int:
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.hex_tool_dir):
                 raise ValueError(f"输出目录名只能用字母、数字、下划线、点和横线：{args.hex_tool_dir}")
             rel = str(project.relative_to(project_root(project).resolve())).replace("/", "\\")
-        plans = make_plan(original, args.fromelf, args.hex_tool, rel, args.hex_tool_dir if args.hex_tool else None)
+        plans = make_plan(original, args.fromelf, args.hex_tool, rel,
+                          args.hex_tool_dir if args.hex_tool else None, args.no_merge)
+        postbuild = project_root(project) / "USER" / "postbuild.cmd"
         if args.check:
             validate(original, plans)
+            validate_postbuild(postbuild)
             print_plan(project, plans, "当前配置通过统一后处理检查")
             return 0
         updated = configure_project(original, plans)
         validate(updated, plans)
-        root = project_root(project)
-        postbuild = root / "USER" / "postbuild.cmd"
         postbuild.parent.mkdir(parents=True, exist_ok=True)
         postbuild.write_bytes(POSTBUILD.replace("\n", "\r\n").encode("ascii"))
         project.write_bytes(encode_preserving_format(updated, fmt))
         written, written_fmt = read_preserving_format(project)
         validate(written, plans)
+        validate_postbuild(postbuild)
         if written_fmt != fmt:
             raise ValueError("写入后工程文件的编码、BOM 或换行风格发生变化")
         print_plan(project, plans, "已更新统一后处理配置")

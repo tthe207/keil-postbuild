@@ -6,7 +6,10 @@
 
 1. 用 `fromelf` 把 `.axf` 转成 `OBJ\BIN\<输出名>.bin`
 2. 把 `OBJ\<输出名>.hex` 移到 `OBJ\HEX\`
-3. 可选：再调用一个 hex 处理工具（比如 Release 里附带的 `hextool.exe`），输出到 `OBJ\<目录名>\`
+3. 工程带 bootloader 时（IROM1 不从 `0x08000000` 开始），自动把 bootloader 和应用合成一个完整的 hex：`OBJ\MERGE\<输出名>.hex`
+4. 可选：再调用一个 hex 处理工具（比如 Release 里附带的 `hextool.exe`），输出到 `OBJ\<目录名>\`
+
+文件名自动跟随 Keil 里的输出名（构建命令里用的是 Keil 的 `@L`），以后在 Keil 里改了输出名，不用重新配置。
 
 ## 🚀 一键安装：复制下面这段话发给你的 AI 代理
 
@@ -22,8 +25,8 @@
      把里面的 SKILL.md、scripts/、README.md、LICENSE 放进 <skills目录>/keil-postbuild/。
    - 读一遍 SKILL.md 和 README.md，之后严格按 skill 的流程操作。
 
-2. 问我要不要生成烧录器镜像
-   - 选项 A：只要 BIN + 整理 HEX；选项 B：另外用附带的 hextool.exe 生成镜像（.apgf / .LoP100）。
+2. 问我要不要生成烧录器镜像（必须问，不能默认跳过）
+   - 选项 A：不用 hex 工具（脚本参数 --no-hex-tool）；选项 B：另外用附带的 hextool.exe 生成镜像（.apgf / .LoP100）。
    - 选 B 时：
      a. 问我 hextool.exe 放在哪个固定目录，推荐 C:\tools\hextool\ ，路径里不能有引号和 %。
      b. 从 https://github.com/tthe207/keil-postbuild/releases/latest/download/hextool.exe 下载到那个目录，
@@ -37,21 +40,23 @@
    - 如果是 git 仓库，先告诉我当前 git status。
 
 4. 预览改动
-   - 运行 scripts/configure_keil_postbuild.py --check（选了 B 就带上 --hex-tool 和 --hex-tool-dir），
-     把每个 Target 将要写入的 After Build 命令列给我，并提醒我：原来的 After Build 命令会被覆盖。
+   - 运行 scripts/configure_keil_postbuild.py --check（选 A 带 --no-hex-tool；选 B 带 --hex-tool 和 --hex-tool-dir），
+     把每个 Target 将要写入的 After Build 命令、是否合成 OBJ\MERGE 列给我，并提醒我：原来的 After Build 命令会被覆盖。
+     第一次配置时 --check 报"不一致"是正常的。
    - 等我确认。
 
 5. 写入并核验
    - 运行 --apply，再运行一次 --check 核验，给我看工程文件的 diff，确认只改了 AfterMake 那几行。
 
-6. Bootloader（只在选了 B 时）
-   - 对 IROM1 起始地址不是 0x08000000 的 Target，告诉我必须把 bootloader 的 hex 放到
-     <工程根目录>\OBJ\HEX\TARGET_BOOT.hex（固定文件名）。
+6. Bootloader（只要有 Target 的 IROM1 起始地址不是 0x08000000 就需要，和选 A 还是 B 无关）
+   - 告诉我必须把 bootloader 的 hex 放到 <工程根目录>\OBJ\HEX\TARGET_BOOT.hex（固定文件名），
+     合成 OBJ\MERGE 和 hextool 都要用它；如果我不想要合成文件，改用 --no-merge 重新配置。
    - 问我 bootloader hex 在哪，我同意的话帮我复制过去，并检查它从 0x08000000 开始、没有覆盖应用区。
 
 7. 收尾
    - 告诉我在 Keil 里勾上 Output → Create HEX File，然后编译一次，
-     成功后去 OBJ\BIN、OBJ\HEX（和 OBJ\<输出目录名>）里看结果。
+     成功后去 OBJ\BIN、OBJ\HEX、OBJ\MERGE（和 OBJ\<输出目录名>）里看结果；
+     用文本编辑器打开 OBJ\MERGE 里的 hex，第一行应是 :02000004 开头的普通文本。
    - 删掉下载用的临时文件。不要替我编译或烧录。
 ```
 
@@ -68,8 +73,9 @@ skill 按下面的目录结构工作，`.uvprojx` 要放在 `USER` 目录里，�
     ├─ <输出名>.axf / .hex  ← Keil 编译产物
     ├─ BIN\<输出名>.bin     ← 第 1 步生成
     ├─ HEX\<输出名>.hex     ← 第 2 步移入
-    │   └─ TARGET_BOOT.hex  ← 使用 hextool 且工程带 bootloader 时，需要你手动放这个文件
-    └─ IMAGE\               ← 第 3 步 hex 工具的输出（目录名可改）
+    │   └─ TARGET_BOOT.hex  ← 工程带 bootloader 时，需要你手动放这个文件
+    ├─ MERGE\<输出名>.hex   ← 第 3 步 bootloader + 应用合成（仅带 bootloader 的 Target）
+    └─ IMAGE\               ← 第 4 步 hex 工具的输出（目录名可改）
 ```
 
 Keil 里还需要：
@@ -88,11 +94,13 @@ Keil 里还需要：
 
 ## 直接用脚本
 
-只生成 BIN 和整理 HEX：
+`--hex-tool` 和 `--no-hex-tool` 必须二选一，不给会直接报错。
+
+不用 hex 工具：
 
 ```text
-python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx --check
-python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx --apply
+python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx --no-hex-tool --check
+python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx --no-hex-tool --apply
 ```
 
 附加 hex 工具：
@@ -103,8 +111,16 @@ python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx ^
 ```
 
 - `--hex-tool`：工具的**绝对路径**，路径里不能有双引号和 `%`
+- `--no-hex-tool`：明确不调用 hex 工具
 - `--hex-tool-dir`：输出目录名，位于 `OBJ` 下，默认 `IMAGE`
-- `--check` 要带上和 `--apply` 时相同的 `--hex-tool` / `--hex-tool-dir`，否则会校验失败
+- `--no-merge`：不生成 `OBJ\MERGE` 合成 hex（默认 IROM1 不从 `0x08000000` 开始的 Target 自动合成）
+- `--check` 要带上和 `--apply` 时相同的参数，否则会校验失败；它也会检查 `postbuild.cmd` 是否和当前模板一致
+
+### 合成 hex（OBJ\MERGE）
+
+把 `TARGET_BOOT.hex` 去掉入口地址记录和结束记录，后面接上应用 hex，得到一个可以直接整片烧录的完整 hex，入口地址用应用的。
+
+合成时先写成 `<输出名>.tmp.bin`，再改名成 `.hex`。原因：有些透明加密软件会把 Keil 编译时拉起的进程新建的 `.hex`、`.txt` 文件加密，但不加密 `.bin`，改名也不会触发加密。如果你的电脑没有这类软件，这样做也没有副作用。
 
 工具会以这样的参数被调用，任何接受这些参数的程序都可以：
 
@@ -113,6 +129,18 @@ python scripts\configure_keil_postbuild.py --project USER\xxx.uvprojx ^
 ```
 
 工具返回非 0 时，Keil 编译会显示失败。
+
+`postbuild.cmd` 的返回码：
+
+| 返回码 | 含义 |
+|---|---|
+| 2 | 未知步骤 |
+| 3 | 缺少参数 |
+| 4 | 找不到 `.axf` / `.hex` |
+| 5 | 找不到 hex 工具 |
+| 6 | 找不到 `OBJ\HEX\TARGET_BOOT.hex`（合成时） |
+| 7 | 合成写入或改名失败 |
+| 其他 | hex 工具自己的返回码 |
 
 ## 附件 hextool.exe 使用说明
 
@@ -165,7 +193,8 @@ hextool 会读取 Target 的 **IROM1 起始地址**（`Options for Target → Ta
 
 ## 注意
 
-- 会覆盖每个 Target 原有的 After Build 命令
+- 会覆盖每个 Target 原有的 After Build 命令，也会用模板覆盖 `USER\postbuild.cmd`（手工加过的步骤会丢）
+- hex 工具路径和 Target 名是写死在工程里的：移动工具或改 Target 名后，要重新跑一遍 `--apply`；输出名改了则不用
 - 改工程时如果 Keil 正开着这个工程，改完要重新加载；关闭时如果提示保存工程选"否"，否则 Keil 可能把旧配置存回去
 - 只负责配置，不会替你编译或烧录
 - 生成的镜像请先烧一片验证再批量使用，附件按原样提供，不保证适用于你的硬件
